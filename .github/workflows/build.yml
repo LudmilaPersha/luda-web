@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Pillow зменшує великі фото (напр. з телефона)
+      - run: python3 -m pip install --quiet Pillow
       - run: python3 _src/build.py
       - name: Deploy to Cloudflare Pages
         env:

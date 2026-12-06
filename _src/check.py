@@ -16,6 +16,7 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, str(Path(__file__).parent))
@@ -73,7 +74,7 @@ code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
 refs = set(re.findall(r'(?:src|href)="([^"#:$]+)"', code)) | set(re.findall(r'"(pilot2/images/[^"]+)"', code))
 missing = []
 for f in sorted(refs):
-    p = DIST / f
+    p = DIST / unquote(f)
     if not p.is_file():
         missing.append(f)
 ok(f"all {len(refs)} local files exist") if not missing else bad("missing: " + ", ".join(missing))

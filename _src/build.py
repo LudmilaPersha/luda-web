@@ -7,6 +7,7 @@ dist/index.html — головна сторінка; dist/pilot2/ — фото, 
 
 Запуск з кореня репозиторію:  python _src/build.py
 Тільки стандартна бібліотека Python. Chrome: змінна CHROME або стандартний шлях.
+Якщо встановлено Pillow (на GitHub — так), великі фото в dist/ зменшуються; оригінали в pilot2/images не змінюються.
 """
 import json
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTENT = ROOT / "content"
@@ -24,6 +26,10 @@ OUT = ROOT / "pilot2"
 # адреса сайту (для Google і прев'ю посилань)
 SITE = "https://praguetour.pages.dev/"
 DIST = ROOT / "dist"
+# фото, більші за PHOTO_MAX_BYTES, на сайті зменшуються до PHOTO_MAX_PX по довшій стороні
+PHOTO_MAX_PX = 1600
+PHOTO_MAX_BYTES = 500_000
+PHOTO_EXT = (".jpg", ".jpeg", ".png", ".webp")
 
 
 # ── Файли з текстами: «шапка» між рядками --- (поле: "значення") + текст ──
@@ -101,6 +107,25 @@ def md_to_html(text):
     return "\n".join(out)
 
 
+# ── Фото: назва з поля photo: → файл у pilot2/images/ ──
+#   великі/малі літери і розширення (.jpg / .JPG / .jpeg / .png) можуть не збігатися;
+#   "images/" на початку можна не писати. Немає файлу — збірка зупиняється з назвою фото.
+
+def resolve_photo(name, where):
+    name = name.strip()
+    if not name:
+        return name
+    base = re.sub(r"^(pilot2/)?images/", "", name).lower()
+    files = {f.name.lower(): f.name for f in (OUT / "images").iterdir() if f.is_file()}
+    found = files.get(base)
+    if not found:
+        stem = Path(base).stem
+        found = next((files[stem + e] for e in PHOTO_EXT if stem + e in files), None)
+    if not found:
+        raise SystemExit(f"{where}: фото «{name}» не знайдено в pilot2/images/ — завантажте його або виправте назву")
+    return "images/" + quote(found)
+
+
 # ── Каталог: content/catalog/<рубрика>/<підрубрика>/<програма>.md (порядок — за номером у назві) ──
 
 def load_catalog():
@@ -108,6 +133,8 @@ def load_catalog():
     for cdir in sorted(p for p in (CONTENT / "catalog").iterdir() if p.is_dir()):
         meta, _ = read_md(cdir / "_rubryka.md")
         cat = {k: meta[k] for k in ("title", "photo", "lang") if k in meta}
+        if "photo" in cat:
+            cat["photo"] = resolve_photo(cat["photo"], cdir.name + "/_rubryka.md")
         if meta.get("pending"):
             cat["pending"] = True
         cat["subs"] = []
@@ -119,6 +146,8 @@ def load_catalog():
                     continue
                 m, body = read_md(f)
                 it = {k: m[k] for k in ("title", "photo", "price") if k in m}
+                if "photo" in it:
+                    it["photo"] = resolve_photo(it["photo"], f"{cdir.name}/{sdir.name}/{f.name}")
                 it["id"] = re.sub(r"^\d+-", "", f.stem)  # посилання на програму: сайт/#praha-za-2-dni
                 if body.strip():
                     it["body"] = md_to_html(body)
@@ -166,6 +195,31 @@ def assemble():
     return (SRC / "head.html").read_text(encoding="utf-8").replace("{{site}}", SITE) + html
 
 
+def shrink_photos(folder):
+    """Зменшує великі фото (напр. з телефона) у готовому сайті: до PHOTO_MAX_PX, з урахуванням повороту."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        print("photos: Pillow not installed, not resized")
+        return
+    for f in sorted(folder.iterdir()):
+        if f.suffix.lower() not in (".jpg", ".jpeg", ".webp"):
+            continue
+        if f.stat().st_size <= PHOTO_MAX_BYTES:
+            continue
+        with Image.open(f) as im:
+            img = ImageOps.exif_transpose(im).convert("RGB")
+        img.thumbnail((PHOTO_MAX_PX, PHOTO_MAX_PX), Image.LANCZOS)
+        tmp = f.with_name(f.name + ".tmp")
+        img.save(tmp, "JPEG" if f.suffix.lower() != ".webp" else "WEBP", quality=82, optimize=True)
+        before = f.stat().st_size
+        if tmp.stat().st_size < before:
+            tmp.replace(f)
+            print(f"photo {f.name}: {before // 1024} KB -> {f.stat().st_size // 1024} KB")
+        else:
+            tmp.unlink()
+
+
 def chrome():
     for c in (os.environ.get("CHROME"), r"C:\Program Files\Google\Chrome\Application\chrome.exe",
               shutil.which("google-chrome"), shutil.which("chromium"), shutil.which("chromium-browser")):
@@ -188,6 +242,8 @@ def prerender(path):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):  # кирилиця в назвах фото у консолі Windows
+        stream.reconfigure(encoding="utf-8", errors="replace")
     raw = assemble()
     # рендеримо тимчасову копію поруч із фото (pilot2/), потім кладемо на головну з шляхом pilot2/images/
     tmp = OUT / "_prerender.html"
@@ -199,6 +255,7 @@ def main():
     if DIST.exists():
         shutil.rmtree(DIST)
     shutil.copytree(OUT, DIST / "pilot2")
+    shrink_photos(DIST / "pilot2" / "images")
     (DIST / "index.html").write_text(full.replace("images/", "pilot2/images/"), encoding="utf-8", newline="\n")
     # для Google: дозвіл індексувати + карта сайту
     (DIST / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {SITE}sitemap.xml\n", encoding="utf-8", newline="\n")
